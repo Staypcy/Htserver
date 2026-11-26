@@ -114,7 +114,7 @@ Timer::ptr TimerManager::addConditionTimer(Duration interval, Callback callback,
     return addTimer(
         interval,
         [condition = std::move(condition), callback = std::move(callback)]()mutable{
-            if(condition.lock()){
+            if(auto c = condition.lock()){
                 callback();
             }
         },
