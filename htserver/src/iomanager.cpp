@@ -178,7 +178,7 @@ struct IOManager::Impl{
         const uint64_t token = event.data.u64;
         if(token == WAKE_TOKEN){
             uint64_t value = 0;
-            while(::read(m_wakeFd,&value,sizeof(value)) < 0&& errno == EINTR){}
+            while(::read(m_wakeFd,&value,sizeof(value)) < 0 && errno == EINTR){}
             return ;
         }
 
@@ -562,4 +562,3 @@ IOManager::~IOManager(){
 }
 
 } // namespace htserver                             
-
