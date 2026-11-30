@@ -1,8 +1,9 @@
-#include<cstring>
-#include<shared_mutex>
-#include<unordered_set>
-#include<sys/epoll.h>
-#include<sys/eventfd.h>
+#include <cstring>
+#include <shared_mutex>
+#include <unordered_set>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 #include<htserver/logger/log.h>
 #include<htserver/iomanager.h>
@@ -17,7 +18,7 @@ constexpr int MAX_EPOLL_TIMEOUT_MS = 3000;
 constexpr std::size_t MAX_EPOLL_EVENTS = 256;
 constexpr uint64_t WAKE_TOKEN = MAX_U64;
 
-[[nodiscard]] std::unordered_set<IOManager*>& GetIOmanagerRegisty(){
+[[nodiscard]] std::unordered_set<IOManager*>& GetIOmanagerRegistry(){
     static auto* manager = new std::unordered_set<IOManager*>;
     return *manager;
 }
@@ -43,7 +44,7 @@ struct IOManager::Impl{
 
         [[nodiscard]] bool valid()const noexcept{
             if(scheduler == nullptr){
-                return ;
+                return false;
             }
             if(const auto* fiber = std::get_if<Fiber::ptr>(&action)){
                 return static_cast<bool>(*fiber);
@@ -199,7 +200,7 @@ struct IOManager::Impl{
                 ready_bits |= EPOLLET | ((EPOLLIN | EPOLLOUT) & context->events);                
             }
 
-            uint32_t ready = ready_bits & (EPOLLIN | EPOLLOUT) * context->events;
+            uint32_t ready = ready_bits & (EPOLLIN | EPOLLOUT) & context->events;
             if(ready == 0U){
                 return ;
             }
@@ -221,7 +222,7 @@ struct IOManager::Impl{
                 ++triggered;
             }
         }
-        m_pendingEventCount.fetch_add(triggered,std::memory_order_acq_rel);
+        m_pendingEventCount.fetch_sub(triggered,std::memory_order_acq_rel);
         dispatch(std::move(read_context));
         dispatch(std::move(write_context));
     }
@@ -300,7 +301,7 @@ IOManager::IOManager(std::size_t threads, bool use_caller, const std::string& na
     try{
         start();
         std::lock_guard registry_lock(GetIOManagerMutex());
-        GetIOmanagerRegisty().insert(this);
+        GetIOmanagerRegistry().insert(this);
     }catch(...){
         try{
             Scheduler::stop();
@@ -430,7 +431,7 @@ bool IOManager::cancelAll(int fd){
 bool IOManager::CancelFdAcrossManagers(int fd){
     bool canceled = false;
     std::lock_guard registry_lock(GetIOManagerMutex());
-    for(IOManager* manager : GetIOmanagerRegisty()){
+    for(IOManager* manager : GetIOmanagerRegistry()){
         canceled = manager->cancelAll(fd) || canceled; 
     }
     return canceled;
@@ -439,7 +440,7 @@ bool IOManager::CancelFdAcrossManagers(int fd){
 bool IOManager::CancelEventAcrossManagers(int fd, Event event){
     bool canceled = false;
     std::lock_guard lock(GetIOManagerMutex());
-    for(auto* manager : GetIOmanagerRegisty()){
+    for(auto* manager : GetIOmanagerRegistry()){
         canceled = manager->cancelEvent(fd,event) || canceled;
     }
     return canceled;
@@ -460,8 +461,8 @@ uint64_t IOManager::registerCancellationAction(std::function<void()> action){
     return key;
 } 
 
-void IOManager::unregisterCancellationAction(u64 key) noexcept{
-    [[may_unused]] std::function<void()>discarded;
+void IOManager::unregisterCancellationAction(uint64_t key) noexcept{
+    [[maybe_unused]] std::function<void()>discarded;
     {
         std::lock_guard lock(m_impl->mutex);
         const auto it = m_impl->m_waitCancellations.find(key);
@@ -492,7 +493,7 @@ void IOManager::tickle(){
 bool IOManager::canStop(uint64_t& timeout){
     timeout = getNextTimer();
     return timeout == INVALID64 
-        && m_impl->m_pendingEventCount.load(std::memory_order_acq_rel)
+        && m_impl->m_pendingEventCount.load(std::memory_order_acq_rel) == 0
         && Scheduler::canStop();
 }
 
@@ -539,7 +540,7 @@ IOManager::~IOManager(){
     }
     {
         std::lock_guard registry_lock(GetIOManagerMutex());
-        GetIOmanagerRegisty().erase(this);
+        GetIOmanagerRegistry().erase(this);
     }
     
     for(auto& [_,cb] : cancellations){
@@ -547,6 +548,7 @@ IOManager::~IOManager(){
     }
 
     cancelAllTimers();
+    m_impl->cancelEvents();
     try{
         Scheduler::stop();
     }catch(...){
