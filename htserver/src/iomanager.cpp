@@ -493,7 +493,7 @@ void IOManager::tickle(){
 bool IOManager::canStop(uint64_t& timeout){
     timeout = getNextTimer();
     return timeout == INVALID64 
-        && m_impl->m_pendingEventCount.load(std::memory_order_acq_rel) == 0
+        && m_impl->m_pendingEventCount.load(std::memory_order_acquire) == 0
         && Scheduler::canStop();
 }
 

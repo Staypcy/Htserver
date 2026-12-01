@@ -55,8 +55,8 @@ Timer::Timer(Duration interval, Callback callback, bool recurring, TimerManager*
     : m_interval(interval)
     , m_next(Clock::now() + interval)
     , m_callback(std::move(callback))
-    , m_recurring(recurring)
     , m_manager(manager)
+    , m_recurring(recurring)
 {}
 
 bool Timer::cancel(){
