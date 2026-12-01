@@ -1,0 +1,113 @@
+#include<fcntl.h>
+#include<mutex>
+#include<sys/socket.h>
+#include<sys/stat.h>
+
+#include<htserver/fd_manager.h>
+
+
+namespace htserver{
+
+FdCtx::FdCtx(int fd)
+    : m_fd(fd)
+{ initialize(); }
+
+void FdCtx::initialize() noexcept{
+    struct stat status{};
+    if(m_initialized || m_fd < 0 || ::fstat(m_fd ,&status) != 0){
+        m_initialized = false;
+        return;
+    }
+    m_initialized = true;
+    m_socket = S_ISSOCK(status.st_mode);
+    if(!m_socket){
+        m_initialized = false;
+        return ;
+    }
+    
+    const int flags = ::fcntl(m_fd,F_GETFL,&status);
+    if(flags < 0){
+        m_initialized = false;
+        m_socket = false;
+        return ;
+    }
+
+    const bool nonblocking = (flags & O_NONBLOCK) != 0;
+    m_userNonBlock.store(nonblocking,std::memory_order_relaxed);
+    if(!nonblocking && ::fcntl(m_fd,F_SETFL, (flags | O_NONBLOCK)) != 0){
+        m_initialized = false;
+        m_socket = false;
+        return ;
+    }
+    m_systemNonBlock = true;
+}
+
+void FdCtx::setTimeout(int type, u64 milliseconds) noexcept{
+    if(type == SO_RCVTIMEO){
+        m_recvTimeout.store(milliseconds,std::memory_order_release);
+    }else if(type == SO_SNDTIMEO){
+        m_sendTimeout.store(milliseconds,std::memory_order_release);
+    }
+}
+
+uint64_t FdCtx::getTimeout(int type)const noexcept{
+    if(type == SO_RCVTIMEO){
+        m_recvTimeout.load(std::memory_order_release);
+    }else if(type == SO_SNDTIMEO){
+        m_sendTimeout.load(std::memory_order_release);
+    }
+    return INVALID64;
+}
+ 
+FdCtx::ptr FdManager::get(int fd, bool auto_create){
+    if(fd < 0){
+        return nullptr;
+    }
+    {
+        std::shared_lock lock(m_mutex); //读锁
+        const auto it = m_contexts.find(fd);
+        if(it != m_contexts.end()){
+            return it->second;
+        } 
+        if(!auto_create){
+            return nullptr;
+        }
+    }
+    std::unique_lock lock(m_mutex); //写锁
+    if(const auto it = m_contexts.find(fd); it != m_contexts.end()){
+        return it->second;
+    }
+    auto created = std::make_shared<FdCtx>(fd);
+    m_contexts.emplace(fd,created);
+    return created;
+}
+
+void FdManager::del(int fd){
+    std::unique_lock lock(m_mutex);
+    m_contexts.erase(fd);
+}
+
+void FdManager::close(int fd){
+    FdCtx::ptr context;
+    {
+        std::unique_lock LOCK(m_mutex);
+        const auto it = m_contexts.find(fd);
+        if(it == m_contexts.end()){
+            return ;
+        }
+        context = it->second;
+        context->markClosed();
+        m_contexts.erase(fd);
+    }
+}
+
+std::vector<FdCtx::ptr> FdManager::getAll() const {
+    std::shared_lock lock(m_mutex);
+    std::vector<FdCtx::ptr> result;
+    result.reserve(m_contexts.size());
+    for(const auto& [_,context] : m_contexts){
+        result.push_back(context);
+    }
+    return result;
+}
+}
