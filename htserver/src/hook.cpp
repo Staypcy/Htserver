@@ -129,7 +129,7 @@ private:
 };
 
 
-int WaitForEvent(int fd,IOManager::Event event, uint64_t timeoout_ms, const FdCtx::ptr& ctx = {} ,uint64_t epoch,const std::atomic<bool>* stop_flag = nullptr) noexcept {
+int WaitForEvent(int fd,IOManager::Event event, uint64_t timeout_ms, const FdCtx::ptr& ctx = {} ,uint64_t epoch,const std::atomic<bool>* stop_flag = nullptr) noexcept {
     try{
         IOManager* iom = IOManager::GetThis();
         Fiber::ptr fiber = Fiber::GetThis();
@@ -138,10 +138,65 @@ int WaitForEvent(int fd,IOManager::Event event, uint64_t timeoout_ms, const FdCt
             errno = ENOTSUP;
             return -1;
         }
-        
-    }catch(){
-
+        auto tinfo = std::make_shared<WaitState>();
+        tinfo->iom = iom;
+        tinfo->fiber = std::move(fiber);
+        WaitRegistration registration(*iom,tinfo);
+        if(!registration){
+            errno = ECANCELED;
+            return -1;
+        }
+        int ret = iom->addEvent(fd,event,[tinfo](){
+            if(tinfo->claim(tinfo->iom->isShuttingDown()) ? ECANCELED : WaitState::READY){
+                tinfo->schedule();
+            }
+        });
+        if(ret != 0){
+            if(errno == 0){
+                errno = EIO;
+            }
+            return -1;
+        }
+        Timer::ptr timer;
+        if(timeout_ms != INVALID64){
+            try{
+                timer = iom->addTimer(timeout_ms,[tinfo,fd,event](){
+                    if(!tinfo->claim(ETIMEDOUT)){
+                        return ;
+                    }
+                    (void)tinfo->iom->cancelEvent(fd,event);
+                    tinfo->schedule();
+                });
+            }catch(...)
+            {
+                (void)iom->delEvent(fd,event);
+                if(iom->isShuttingDown()){
+                    return -1;
+                }
+                throw;
+            }
+        }
+        if(((ctx && ctx->getCancelEpoch(event == IOManager::Event::READ) != epoch)
+            || (stop_flag && stop_flag->load(std::memory_order_acquire)))
+            && tinfo->claim(ECANCELED)){
+            (void)iom->cancelEvent(fd,event);
+        }
+        tinfo->arm();
+        Fiber::YieldToHold(Fiber::WaitReason::IO);
+        if(timer){
+            (void)timer->cancel();
+        }
+        int retcode = tinfo->outcome.load(std::memory_order_acquire);
+        if(retcode == WaitState::READY){
+            return 0;
+        }
+        errno = retcode == WaitState::PENDING ? ECANCELED : retcode;
+    }catch(const std::bad_alloc&){
+        errno = ENOMEM;
+    }catch(...){
+        errno = EIO;
     }
+    return -1;
 }
 
 template <typename OriginFun,typename... Args>
@@ -166,7 +221,7 @@ retry:
             return -1;
         }
         if(ctx->isClose()){
-            erron = EBADF;
+            errno = EBADF;
             return -1;
         }
 
@@ -180,7 +235,7 @@ retry:
         }while(n == -1 && errno == EINTR);
 
         if(n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)){
-            if(WaitForEvent(fd,event,tiimeout_ms,ctx,epoch) ! = 0){
+            if(WaitForEvent(fd,event,tiimeout_ms,ctx,epoch) != 0){
                 return -1;
             }
 
@@ -188,16 +243,72 @@ retry:
         }
         return n;
     }catch(const std::bad_alloc&){
-        errno == ENOMEM;
+        errno = ENOMEM;
     }catch(...){
         errno = EIO;
     }
-    return 0;
-}
-}
+    return -1;
 }
 
+enum class SleepResult : int8_t {
+    READY = 0,
+    CANCELED = 1,
+    FAILED = 2,
+};
+
+SleepResult WaitForTimer(Timer::Duration duration) noexcept{
+    try{
+        IOManager* iom = IOManager::GetThis();
+        Fiber::ptr fiber = Fiber::GetThis();
+        if(!iom || !fiber || fiber->getState() != Fiber::State::EXEC){
+            return SleepResult::FAILED;
+        }
+        auto tinfo = std::make_shared<WaitState>();
+        tinfo->iom = iom;
+        tinfo->fiber = std::move(fiber);
+        WaitRegistration registration(*iom,tinfo);
+        if(!registration){
+            errno = ECANCELED;
+            return SleepResult::CANCELED;
+        }
+        Timer::ptr timer = iom->addTimer(duration,[tinfo](){
+            if(tinfo->claim(tinfo->iom->isShuttingDown() ? ECANCELED : WaitState::READY)){
+                tinfo->schedule();
+            }
+        });
+
+        tinfo->arm();
+        Fiber::YieldToHold(Fiber::WaitReason::Timer);
+        (void)timer->cancel();
+        int ret = tinfo->outcome.load(std::memory_order_acquire);
+        if(ret == WaitState::READY){
+            return SleepResult::READY;
+        }
+        errno = ret == WaitState::PENDING ? ECANCELED : ret;
+    }catch(...){
+        errno = IOManager::GetThis()->isShuttingDown() ? ECANCELED : EIO;
+    }
+    return SleepResult::CANCELED; 
+}
+
+} // namespace;
+
+bool IsHookEnable() noexcept{
+    return t_hook_enable;
+}
+
+void SetHookEnable(bool flag) noexcept
+{
+    t_hook_enable = flag;
+}
+
+} // namespace htserver
+
 extern "C"{
+
+#define XX(name) name ## _fun name ## _f = nullptr;
+    HOOK_FUN(XX)
+#undef XX
 
 unsigned int sleep(unsigned int){
     return 0;
@@ -227,7 +338,7 @@ int accept(int, struct sockaddr*, socklen_t*){
     return 0;
 }
 
-ssize_t read(int, struct sockaddr*, socklen_t*){
+ssize_t read(int fd, void* buf, size_t count){
     return 0;
 }
 
