@@ -35,6 +35,7 @@ if(WIN32)
     target_link_libraries(htserver PRIVATE dbghelp)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(htserver PRIVATE PkgConfig::HTSERVER_LIBDW)
+    target_link_libraries(htserver PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 target_link_libraries(htserver PUBLIC yaml-cpp::yaml-cpp)

@@ -3,6 +3,7 @@
 #include<sys/socket.h>
 #include<sys/stat.h>
 
+#include<htserver/hook.h>
 #include<htserver/fd_manager.h>
 
 
