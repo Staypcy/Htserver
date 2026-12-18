@@ -93,7 +93,7 @@ extern HTSERVER_API getsockopt_fun getsockopt_f;
 using setsockopt_fun = int (*)(int, int, int, const void*, socklen_t);
 extern HTSERVER_API setsockopt_fun setsockopt_f;
 
-HTSERVER_API int connect_with_timeout(int fd, const struct sockaddr* address, socklen_t address_length, u64 timeout_ms);
+HTSERVER_API int connect_with_timeout(int fd, const struct sockaddr* addr, socklen_t addrlen, u64 timeout_ms);
 
 }
 
