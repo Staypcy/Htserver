@@ -4,7 +4,7 @@
 
 #include<htserver/hook.h>
 #include<htserver/fiber.h>
-#include<iomanager.h>
+#include<htserver/iomanager.h>
 #include<htserver/config/config.h>
 #include<htserver/fd_manager.h>
 
@@ -26,7 +26,7 @@
     XX(writev)      \
     XX(send)        \
     XX(sendto)      \
-    XX(sendmmsg)    \
+    XX(sendmsg)    \
     XX(close)       \
     XX(fcntl)       \
     XX(ioctl)       \
@@ -56,7 +56,7 @@ __attribute__((constructor(101))) void hook_init() noexcept{
 }
 
 bool HookRuntimeAvailable() noexcept{
-    return IsHookEnable() && IOManager::GetThis() != nullptr && Fiber::GetThis() != nullptr;
+    return IsHookEnable() && IOManager::GetThis() != nullptr && Fiber::Current() != nullptr;
 }
 
 FdCtx::ptr GetFdContext(int fd,bool auto_create = false) noexcept{
@@ -129,7 +129,7 @@ private:
 };
 
 
-int WaitForEvent(int fd,IOManager::Event event, uint64_t timeout_ms, const FdCtx::ptr& ctx = {} ,uint64_t epoch,const std::atomic<bool>* stop_flag = nullptr) noexcept {
+int WaitForEvent(int fd,IOManager::Event event, uint64_t timeout_ms, const FdCtx::ptr& ctx = {} ,uint64_t epoch = 0,const std::atomic<bool>* stop_flag = nullptr) noexcept {
     try{
         IOManager* iom = IOManager::GetThis();
         Fiber::ptr fiber = Fiber::GetThis();
@@ -147,7 +147,7 @@ int WaitForEvent(int fd,IOManager::Event event, uint64_t timeout_ms, const FdCtx
             return -1;
         }
         int ret = iom->addEvent(fd,event,[tinfo](){
-            if(tinfo->claim(tinfo->iom->isShuttingDown()) ? ECANCELED : WaitState::READY){
+            if(tinfo->claim(tinfo->iom->isShuttingDown() ? ECANCELED : WaitState::READY)){
                 tinfo->schedule();
             }
         });
@@ -235,7 +235,7 @@ retry:
         }while(n == -1 && errno == EINTR);
 
         if(n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)){
-            if(WaitForEvent(fd,event,tiimeout_ms,ctx,epoch) != 0){
+            if(WaitForEvent(fd,event,timeout_ms,ctx,epoch) != 0){
                 return -1;
             }
 
@@ -310,8 +310,10 @@ extern "C"{
     HOOK_FUN(XX)
 #undef XX
 
-unsigned int sleep(unsigned int){
-    return 0;
+unsigned int sleep(unsigned int seconds){
+    if(!htserver::HookRuntimeAvailable()){
+        return sleep_f(seconds);
+    }
 }
 
 int usleep(useconds_t){
@@ -380,10 +382,6 @@ ssize_t sendto(int s, const void* msg, size_t len, int flags, const struct socka
 
 ssize_t sendmsg(int s, const struct msghdr* msg, int flags){
     return htserver::DoIO(s, sendmsg_f, htserver::IOManager::Event::WRITE, SO_SNDTIMEO, msg, flags);
-} 
-
-int sendmmsg(int, struct mmsghdr*, unsigned int, int){
-    return 0;
 } 
 
 int close(int fd) {
@@ -586,7 +584,7 @@ int connect_with_timeout(int fd, const struct sockaddr* addr, socklen_t addrlen,
         if(ret != 0){
             return -1;
         }
-        if(!ctx->getCancelEpoch(false) != epoch){
+        if(ctx->getCancelEpoch(false) != epoch){
             errno = ECANCELED;
             return -1;
         }

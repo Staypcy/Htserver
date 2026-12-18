@@ -38,7 +38,7 @@ public:
 
     void cancelWait(bool reading)noexcept{ (reading ? m_readCancelEpoch : m_writeCancelEpoch).fetch_add(1,std::memory_order_acq_rel); }
 
-    [[nodiscard]] uint64_t getCancelEpoch(bool reading) const noexcept { (reading ? m_readCancelEpoch : m_writeCancelEpoch).load(std::memory_order_acquire); }
+    [[nodiscard]] uint64_t getCancelEpoch(bool reading) const noexcept { return (reading ? m_readCancelEpoch : m_writeCancelEpoch).load(std::memory_order_acquire); }
 
     [[nodiscard]] int getFd() const noexcept { return m_fd; }
 

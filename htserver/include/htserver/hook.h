@@ -75,9 +75,6 @@ extern HTSERVER_API sendto_fun sendto_f;
 using sendmsg_fun = ssize_t (*)(int, const struct msghdr*, int);
 extern HTSERVER_API sendmsg_fun sendmsg_f;
 
-using sendmmsg_fun = int (*)(int, struct mmsghdr*, unsigned int, int);
-extern HTSERVER_API sendmmsg_fun sendmmsg_f;
-
 using close_fun = int (*)(int);
 extern HTSERVER_API close_fun close_f;
 

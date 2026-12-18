@@ -26,7 +26,7 @@ void FdCtx::initialize() noexcept{
         return ;
     }
     
-    const int flags = ::fcntl(m_fd,F_GETFL,&status);
+    const int flags = ::fcntl_f(m_fd,F_GETFL,&status);
     if(flags < 0){
         m_initialized = false;
         m_socket = false;
@@ -35,7 +35,7 @@ void FdCtx::initialize() noexcept{
 
     const bool nonblocking = (flags & O_NONBLOCK) != 0;
     m_userNonBlock.store(nonblocking,std::memory_order_relaxed);
-    if(!nonblocking && ::fcntl(m_fd,F_SETFL, (flags | O_NONBLOCK)) != 0){
+    if(!nonblocking && ::fcntl_f(m_fd,F_SETFL, (flags | O_NONBLOCK)) != 0){
         m_initialized = false;
         m_socket = false;
         return ;
@@ -53,9 +53,9 @@ void FdCtx::setTimeout(int type, u64 milliseconds) noexcept{
 
 uint64_t FdCtx::getTimeout(int type)const noexcept{
     if(type == SO_RCVTIMEO){
-        m_recvTimeout.load(std::memory_order_release);
+        m_recvTimeout.load(std::memory_order_acquire);
     }else if(type == SO_SNDTIMEO){
-        m_sendTimeout.load(std::memory_order_release);
+        m_sendTimeout.load(std::memory_order_acquire);
     }
     return INVALID64;
 }
